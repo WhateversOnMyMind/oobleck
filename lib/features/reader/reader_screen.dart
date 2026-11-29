@@ -14,6 +14,7 @@ import '../../ui/dimming.dart';
 import '../../ui/widgets.dart';
 import '../manga/manga_providers.dart';
 import '../manga/manga_strings.dart';
+import '../sync/sync_controller.dart';
 import '../../core/downloads/download_manager.dart';
 import '../../core/manga/image_header.dart';
 import '../../ui/feedback.dart';
@@ -42,6 +43,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   /// Kept in a field: the controller reads it while saving in dispose, where
   /// `ref` can no longer be used.
   late ReaderSettings _settings = ref.read(readerSettingsProvider);
+  late final SyncController _sync;
   static const _desktopWindow = MethodChannel('com.alexmercerind/media_kit_video');
 
   bool get _mobile => isMobile;
@@ -67,6 +69,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     unawaited(c.open(widget.chapterId).catchError((Object e) {
       if (mounted) setState(() => _openError = e);
     }));
+    _sync = ref.read(syncProvider.notifier);
     final s = ref.read(readerSettingsProvider);
     if (s.upscale) unawaited(Upscaler.load());
     if (s.keepScreenOn) unawaited(WakelockPlus.enable().catchError((_) {}));
@@ -89,6 +92,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       // The reader's brightness ends with the reader.
       if (Dimming.supported && _settings.brightness != null) unawaited(Dimming.reset());
       if (_fullscreen) unawaited(_setFullscreen(false));
+      _sync.syncSoon(); // share where reading stopped
       super.dispose();
     }
   }

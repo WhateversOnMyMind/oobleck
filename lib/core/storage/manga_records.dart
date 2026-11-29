@@ -24,6 +24,7 @@ class MangaRecord {
     this.readerMode,
     this.chapterSortDesc = true,
     this.chapterFilter = 'all',
+    this.updatedAt = 0,
   });
 
   final String sourceId;
@@ -55,6 +56,10 @@ class MangaRecord {
   /// all | unread | downloaded | bookmarked
   final String chapterFilter;
 
+  /// Last change to [inLibrary] or [categories] (ms since epoch); the newest
+  /// change wins when devices sync. 0 if never changed.
+  final int updatedAt;
+
   String get key => mangaKeyOf(sourceId, mangaId);
 
   factory MangaRecord.fromDetail(String sourceId, MangaDetail d, {MangaRecord? existing}) => MangaRecord(
@@ -76,6 +81,7 @@ class MangaRecord {
         readerMode: existing?.readerMode,
         chapterSortDesc: existing?.chapterSortDesc ?? true,
         chapterFilter: existing?.chapterFilter ?? 'all',
+        updatedAt: existing?.updatedAt ?? 0,
       );
 
   factory MangaRecord.fromSummary(String sourceId, MangaSummary s) =>
@@ -94,6 +100,7 @@ class MangaRecord {
     Object? readerMode = _unset,
     bool? chapterSortDesc,
     String? chapterFilter,
+    int? updatedAt,
   }) =>
       MangaRecord(
         sourceId: sourceId,
@@ -114,6 +121,7 @@ class MangaRecord {
         readerMode: identical(readerMode, _unset) ? this.readerMode : readerMode as String?,
         chapterSortDesc: chapterSortDesc ?? this.chapterSortDesc,
         chapterFilter: chapterFilter ?? this.chapterFilter,
+        updatedAt: updatedAt ?? this.updatedAt,
       );
 
   Map<String, dynamic> toMap() => {
@@ -135,6 +143,7 @@ class MangaRecord {
         'readerMode': readerMode,
         'chapterSortDesc': chapterSortDesc,
         'chapterFilter': chapterFilter,
+        'updatedAt': updatedAt,
       };
 
   factory MangaRecord.fromMap(Map<dynamic, dynamic> m) => MangaRecord(
@@ -156,6 +165,7 @@ class MangaRecord {
         readerMode: m['readerMode'] as String?,
         chapterSortDesc: m['chapterSortDesc'] as bool? ?? true,
         chapterFilter: m['chapterFilter'] as String? ?? 'all',
+        updatedAt: m['updatedAt'] as int? ?? 0,
       );
 }
 

@@ -333,9 +333,10 @@ class Strings {
   // ---- sync --------------------------------------------------------------------
   String get signIn => _('Sign in', '로그인');
   String get createAccount => _('Create account', '계정 만들기');
-  String get syncWatchHistory => _('Sync watch history', '시청 기록 동기화');
-  String get syncPitch => _('Sign in with a user ID and password to keep Continue watching the same on every device.',
-      '아이디와 비밀번호로 로그인하면 모든 기기에서 이어보기가 똑같이 유지돼요.');
+  String get syncWatchHistory => _('Sync history and library', '기록과 서재 동기화');
+  String get syncPitch => _(
+      'Sign in with a user ID and password to keep Continue watching, your manga library and reading place the same on every device.',
+      '아이디와 비밀번호로 로그인하면 이어보기, 만화 서재와 읽던 곳이 모든 기기에서 똑같이 유지돼요.');
   String signedInAs(String u) => _('Signed in as $u', '$u(으)로 로그인됨');
   String get syncing => _('Syncing…', '동기화 중…');
   String get syncNow => _('Sync now', '지금 동기화');

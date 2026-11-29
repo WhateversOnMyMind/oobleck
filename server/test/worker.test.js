@@ -228,3 +228,103 @@ test('bad input', async () => {
   );
   assert.equal(big.status, 413);
 });
+
+test('manga library and reading state sync between devices; newest change wins', async () => {
+  const { call } = setup();
+  const { body: a } = await call('POST', '/v1/register', { username: 'rei', key: KEY });
+  const { body: b } = await call('POST', '/v1/login', { username: 'rei', key: KEY });
+  const series = { source: 'toon11', mangaId: '2', title: 'Solo Leveling', cover: 'https://c/2.jpg', url: 'https://t/2' };
+
+  const first = await call(
+    'POST',
+    '/v1/sync',
+    {
+      mangaSince: 0,
+      manga: [{ ...series, inLibrary: true, categories: ['Action'], addedAt: 900, updatedAt: 1000 }, { source: 'toon11' }],
+      chapters: [
+        { source: 'toon11', mangaId: '2', chapter: '101', read: true, page: 30, pageCount: 31, offset: 0, readAt: 1100, updatedAt: 1100 },
+        { source: 'toon11', mangaId: '2', chapter: '102', page: 4, pageCount: 28, offset: 0.25, readAt: 1200, updatedAt: 1200 },
+      ],
+    },
+    a.token,
+  );
+  assert.equal(first.status, 200);
+
+  // The phone pulls the library and where reading stopped.
+  const pulled = await call('POST', '/v1/sync', { since: 0, mangaSince: 0 }, b.token);
+  assert.deepEqual(pulled.body.manga, [{ ...series, inLibrary: true, categories: ['Action'], addedAt: 900, updatedAt: 1000 }]);
+  const ch102 = pulled.body.chapters.find((c) => c.chapter === '102');
+  assert.deepEqual(ch102, {
+    source: 'toon11',
+    mangaId: '2',
+    chapter: '102',
+    read: false,
+    bookmarked: false,
+    page: 4,
+    pageCount: 28,
+    offset: 0.25,
+    readAt: 1200,
+    updatedAt: 1200,
+  });
+
+  // The phone reads on and removes the series from its library.
+  await call(
+    'POST',
+    '/v1/sync',
+    {
+      mangaSince: pulled.body.now,
+      manga: [{ ...series, inLibrary: false, categories: [], addedAt: 900, updatedAt: 3000 }],
+      chapters: [{ source: 'toon11', mangaId: '2', chapter: '102', read: true, page: 27, pageCount: 28, readAt: 3000, updatedAt: 3000 }],
+    },
+    b.token,
+  );
+  // A stale copy from the PC does not undo it.
+  await call(
+    'POST',
+    '/v1/sync',
+    {
+      mangaSince: 0,
+      manga: [{ ...series, inLibrary: true, categories: ['Action'], addedAt: 900, updatedAt: 1000 }],
+      chapters: [{ source: 'toon11', mangaId: '2', chapter: '102', page: 5, pageCount: 28, readAt: 2000, updatedAt: 2000 }],
+    },
+    a.token,
+  );
+  const after = await call('POST', '/v1/sync', { mangaSince: 0 }, a.token);
+  assert.equal(after.body.manga[0].inLibrary, false);
+  const read = after.body.chapters.find((c) => c.chapter === '102');
+  assert.equal(read.read, true);
+  assert.equal(read.page, 27);
+
+  // Older apps send no mangaSince and get the old reply shape.
+  const old = await call('POST', '/v1/sync', { since: 0 }, a.token);
+  assert.equal(old.body.manga, undefined);
+  assert.equal(old.body.chapters, undefined);
+
+  // Deleting the account removes the manga rows too.
+  await call('DELETE', '/v1/account', undefined, a.token);
+  const { body: c } = await call('POST', '/v1/register', { username: 'rei', key: KEY });
+  const fresh = await call('POST', '/v1/sync', { mangaSince: 0 }, c.token);
+  assert.deepEqual(fresh.body.manga, []);
+  assert.deepEqual(fresh.body.chapters, []);
+});
+
+test('manga tables are created on a database from before manga sync', async () => {
+  // A fresh module instance, so its once-per-isolate table check runs again.
+  const { default: freshWorker } = await import('../src/index.js?before-manga');
+  const env = { DB: fakeD1() };
+  env.DB.raw.exec('DROP TABLE manga; DROP TABLE manga_chapters;');
+  const call = async (path, body, token) => {
+    const headers = { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.9' };
+    if (token) headers.authorization = `Bearer ${token}`;
+    const res = await freshWorker.fetch(new Request(`https://sync.test${path}`, { method: 'POST', headers, body: JSON.stringify(body) }), env);
+    return { status: res.status, body: await res.json() };
+  };
+  const { body: u } = await call('/v1/register', { username: 'kaworu', key: KEY });
+  const r = await call(
+    '/v1/sync',
+    { mangaSince: 0, manga: [{ source: 'toon11', mangaId: '7', title: 'X', inLibrary: true, updatedAt: 5 }] },
+    u.token,
+  );
+  assert.equal(r.status, 200);
+  assert.equal(r.body.manga.length, 1);
+});

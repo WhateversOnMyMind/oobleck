@@ -6,7 +6,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:oobleck/core/storage/app_db.dart';
+import 'package:oobleck/core/storage/manga_records.dart';
 import 'package:oobleck/core/storage/records.dart';
+import 'package:oobleck/core/sync/manga_sync.dart';
 import 'package:oobleck/core/sync/sync_api.dart';
 import 'package:oobleck/core/sync/sync_crypto.dart';
 import 'package:oobleck/core/sync/sync_engine.dart';
@@ -24,11 +26,25 @@ class _FakeApi extends SyncApi {
   SyncPull Function() reply;
   Future<void> Function()? during;
   final sinces = <int>[];
+  final mangaSinces = <int>[];
+  final pushedManga = <SyncManga>[];
+  final pushedChapters = <ChapterState>[];
 
   @override
-  Future<SyncPull> sync(String token,
-      {required int since, required List<HistoryEntry> history, required List<SyncShow> shows, required List<SyncDeletion> deletions}) async {
+  Future<SyncPull> sync(
+    String token, {
+    required int since,
+    required List<HistoryEntry> history,
+    required List<SyncShow> shows,
+    required List<SyncDeletion> deletions,
+    int mangaSince = 0,
+    List<SyncManga> manga = const [],
+    List<ChapterState> chapters = const [],
+  }) async {
     sinces.add(since);
+    mangaSinces.add(mangaSince);
+    pushedManga.addAll(manga);
+    pushedChapters.addAll(chapters);
     await during?.call();
     return reply();
   }
@@ -106,6 +122,66 @@ void main() {
       expect(db.misc<int>(SyncEngine.sinceKey), isNull);
       expect(db.misc<int>(SyncEngine.pushedAtKey), isNull);
       expect(db.historyFor('other', '1'), isNull);
+    });
+
+    MangaRecord series(String id, String title) => MangaRecord(sourceId: 'toon11', mangaId: id, title: title);
+
+    test('manga: library and reading place go up; newer remote state comes down', () async {
+      await db.putManga(series('2', 'Solo Leveling'));
+      await db.setInLibrary('toon11:2', true, now: 100);
+      await db.putManga(series('9', 'Only opened'));
+      await db.saveReading('toon11:2', '101', page: 30, pageCount: 31, finished: true, now: 200);
+      await db.saveReading('toon11:2', '102', page: 3, pageCount: 28, now: 300);
+
+      final api = _FakeApi(() => SyncPull(
+            now: 900000,
+            history: const [],
+            shows: const [],
+            deletions: const [],
+            manga: [
+              SyncManga(source: 'toon11', mangaId: '5', title: 'Tower', cover: 'https://c/5.jpg', inLibrary: true, categories: ['Fantasy'], addedAt: 50, updatedAt: 60),
+              // Older than the local library change: ignored.
+              SyncManga(source: 'toon11', mangaId: '2', title: 'Solo Leveling', inLibrary: false, updatedAt: 90),
+            ],
+            chapters: [
+              ChapterState(mangaKey: 'toon11:2', chapterId: '102', page: 20, pageCount: 28, readAt: 400, updatedAt: 400),
+              ChapterState(mangaKey: 'toon11:2', chapterId: '101', page: 1, pageCount: 31, readAt: 150, updatedAt: 150),
+              ChapterState(mangaKey: 'toon11:5', chapterId: '7', read: true, readAt: 500, updatedAt: 500),
+            ],
+          ));
+      await SyncEngine(db, api, clock: () => 1000).run('t1');
+
+      expect(api.mangaSinces, [0]);
+      expect(api.pushedManga.map((m) => m.mangaId), ['2'], reason: 'unchanged series without reading state stay local');
+      expect(api.pushedChapters.map((s) => s.chapterId).toSet(), {'101', '102'});
+
+      expect(db.manga('toon11:2')!.inLibrary, isTrue);
+      final tower = db.manga('toon11:5')!;
+      expect([tower.title, tower.inLibrary, tower.categories], ['Tower', true, ['Fantasy']]);
+      expect(db.mangaCategories(), ['Fantasy']);
+      expect(db.chapterState('toon11:2', '102')!.page, 20);
+      expect(db.chapterState('toon11:2', '101')!.read, isTrue, reason: 'the local copy is newer');
+      expect(db.mangaHistory().map((e) => e.$1.mangaId), ['5', '2']);
+      expect(db.misc<int>(SyncEngine.mangaSinceKey), 900000 - SyncEngine.overlapMs);
+
+      // The next round only sends what changed since.
+      api.pushedManga.clear();
+      api.pushedChapters.clear();
+      await db.removeMangaHistory('toon11:2', now: 2000);
+      await SyncEngine(db, api, clock: () => 3000).run('t1');
+      expect(api.pushedChapters.map((s) => (s.chapterId, s.readAt)).toSet(), {('101', null), ('102', null)});
+      expect(api.pushedManga.map((m) => m.mangaId), ['2']);
+    });
+
+    test('manga: a server without manga sync leaves the manga bookkeeping alone', () async {
+      await db.putManga(series('2', 'Solo Leveling'));
+      await db.setInLibrary('toon11:2', true, now: 100);
+      final api = _FakeApi(() => SyncPull(now: 900000, history: const [], shows: const [], deletions: const []));
+      await SyncEngine(db, api, clock: () => 1000).run('t1');
+      await SyncEngine(db, api, clock: () => 2000).run('t1');
+      expect(db.misc<int>(SyncEngine.mangaPushedAtKey), isNull);
+      expect(api.mangaSinces, [0, 0]);
+      expect(api.pushedManga, hasLength(2), reason: 'sent again until a server keeps it');
     });
   });
 
@@ -221,6 +297,54 @@ void main() {
         SyncEngine(db, api).run(acc.token),
         throwsA(isA<SyncException>().having((e) => e.signedOut, 'signedOut', isTrue)),
       );
+      await Hive.close();
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('two devices share the manga library, reading place and history removal', () async {
+      if (server == null) return markTestSkipped('needs Node 22.5+ on PATH');
+      final api = SyncApi(Dio(), url);
+      final key = await deriveLoginKey('rei', 'first-children');
+      final a = await api.register('rei', key);
+      final b = await api.login('rei', key);
+      var t = 0;
+
+      var db = await device('manga_a');
+      final pcDir = dirs.last;
+      await db.putManga(MangaRecord(sourceId: 'toon11', mangaId: '2', title: 'Solo Leveling', cover: 'https://c/2.jpg'));
+      await db.setInLibrary('toon11:2', true, now: 1000);
+      await db.setMangaCategories(['Action']);
+      await db.setCategoriesOf('toon11:2', ['Action'], now: 1100);
+      await db.saveReading('toon11:2', '101', page: 30, pageCount: 31, finished: true, now: 1200);
+      await db.saveReading('toon11:2', '102', page: 4, pageCount: 28, offset: 0.5, now: 1300);
+      await db.setMisc(AppDb.syncTokenKey, a.token);
+      await SyncEngine(db, api, clock: () => t++).run(a.token);
+      await Hive.close();
+
+      // The phone gets the series in its library and the place in chapter 102.
+      db = await device('manga_b');
+      await db.setMisc(AppDb.syncTokenKey, b.token);
+      await SyncEngine(db, api, clock: () => t++).run(b.token);
+      final m = db.manga('toon11:2')!;
+      expect([m.title, m.cover, m.inLibrary, m.categories], ['Solo Leveling', 'https://c/2.jpg', true, ['Action']]);
+      expect(db.mangaCategories(), ['Action']);
+      expect(db.chapterState('toon11:2', '101')!.read, isTrue);
+      final place = db.chapterState('toon11:2', '102')!;
+      expect([place.page, place.pageCount, place.offset, place.readAt], [4, 28, 0.5, 1300]);
+      expect(db.mangaHistory().single.$2.chapterId, '102');
+
+      // It reads on, then takes the series out of the library and history.
+      await db.saveReading('toon11:2', '102', page: 27, pageCount: 28, finished: true, now: 2000);
+      await db.setInLibrary('toon11:2', false, now: 2100);
+      await db.removeMangaHistory('toon11:2', now: 2200);
+      await SyncEngine(db, api, clock: () => t++).run(b.token);
+      await Hive.close();
+
+      // Back on the PC.
+      db = await AppDb.open('${pcDir.path}/db');
+      await SyncEngine(db, api, clock: () => t++).run(a.token);
+      expect(db.manga('toon11:2')!.inLibrary, isFalse);
+      expect(db.chapterState('toon11:2', '102')!.read, isTrue);
+      expect(db.mangaHistory(), isEmpty);
       await Hive.close();
     }, timeout: const Timeout(Duration(minutes: 2)));
   });

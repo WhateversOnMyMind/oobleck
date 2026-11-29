@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 
+import '../storage/manga_records.dart';
 import '../storage/records.dart';
+import 'manga_sync.dart';
 
 /// Server URL baked in at build time (`--dart-define=OOBLECK_SYNC_URL=...`,
 /// set from the `OOBLECK_SYNC_URL` repository variable in CI). Settings can
@@ -71,11 +73,15 @@ class SyncDeletion {
 }
 
 class SyncPull {
-  SyncPull({required this.now, required this.history, required this.shows, required this.deletions});
+  SyncPull({required this.now, required this.history, required this.shows, required this.deletions, this.manga, this.chapters = const []});
   final int now;
   final List<HistoryEntry> history;
   final List<SyncShow> shows;
   final List<SyncDeletion> deletions;
+
+  /// Null when the server predates manga sync (then nothing manga was stored).
+  final List<SyncManga>? manga;
+  final List<ChapterState> chapters;
 }
 
 /// HTTP client for the sync Worker in `server/`.
@@ -135,18 +141,27 @@ class SyncApi {
     required List<HistoryEntry> history,
     required List<SyncShow> shows,
     required List<SyncDeletion> deletions,
+    int mangaSince = 0,
+    List<SyncManga> manga = const [],
+    List<ChapterState> chapters = const [],
   }) async {
     final m = await _call('POST', '/v1/sync', token: token, body: {
       'since': since,
       'history': history.map((h) => h.toMap()).toList(),
       'shows': shows.map((s) => s.toJson()).toList(),
       'deletions': deletions.map((d) => d.toJson()).toList(),
+      'mangaSince': mangaSince,
+      'manga': manga.map((s) => s.toJson()).toList(),
+      'chapters': chapters.map(chapterStateToJson).toList(),
     });
+    final pulledManga = m['manga'] as List?;
     return SyncPull(
       now: (m['now'] as num).toInt(),
       history: [for (final h in (m['history'] as List? ?? const [])) HistoryEntry.fromMap(h as Map)],
       shows: [for (final s in (m['shows'] as List? ?? const [])) SyncShow.fromJson((s as Map).cast<String, dynamic>())],
       deletions: [for (final d in (m['deletions'] as List? ?? const [])) SyncDeletion.fromJson(d as Map)],
+      manga: pulledManga == null ? null : [for (final s in pulledManga) SyncManga.fromJson(s as Map)],
+      chapters: [for (final c in (m['chapters'] as List? ?? const [])) chapterStateFromJson(c as Map)],
     );
   }
 }

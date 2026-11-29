@@ -1,4 +1,4 @@
-// Oobleck watch-history sync: a Cloudflare Worker backed by D1.
+// Oobleck watch-history and manga sync: a Cloudflare Worker backed by D1.
 //
 // Accounts are a user name and a password, nothing else. The app stretches the
 // password itself (PBKDF2-SHA256, 100k rounds, salt "oobleck-sync:<user>") and
@@ -10,7 +10,9 @@
 //   POST   /v1/register  {username, key}            -> {token, username}
 //   POST   /v1/login     {username, key}            -> {token, username}
 //   POST   /v1/logout                                -> {}
-//   POST   /v1/sync      {since, history, shows, deletions} -> {now, history, shows, deletions}
+//   POST   /v1/sync      {since, history, shows, deletions, mangaSince, manga, chapters}
+//                          -> {now, history, shows, deletions, manga, chapters}
+//                          (manga lists only when the request has `mangaSince`)
 //   DELETE /v1/account                               -> {}
 //   GET    /v1/health                                -> {ok: true}
 
@@ -19,6 +21,8 @@ const MAX_BODY = 4_000_000;
 // Stored rows per account; far beyond any real watch history.
 const MAX_HISTORY_ROWS = 50_000;
 const MAX_SHOW_ROWS = 10_000;
+const MAX_MANGA_ROWS = 10_000;
+const MAX_CHAPTER_ROWS = 200_000;
 // Sessions unused this long are dropped; each account keeps at most this many.
 const SESSION_IDLE_MS = 180 * 86_400_000;
 const MAX_SESSIONS = 20;
@@ -148,19 +152,34 @@ function clientIp(request) {
   return request.headers.get('cf-connecting-ip') || 'unknown';
 }
 
-// The rate-limit table arrived after the first deploy; create it on first use
-// (once per isolate) so an existing database needs no manual migration.
-let attemptsReady = null;
-function ensureAttempts(db) {
-  attemptsReady ??= db
-    .prepare('CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, window_start INTEGER NOT NULL)')
-    .run()
+// Tables added after the first deploy are created on first use (once per
+// isolate), so an existing database needs no manual migration.
+const LATE_TABLES = {
+  attempts: ['CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, window_start INTEGER NOT NULL)'],
+  manga: [
+    'CREATE TABLE IF NOT EXISTS manga (user_id INTEGER NOT NULL, source TEXT NOT NULL, manga_id TEXT NOT NULL, ' +
+      'title TEXT NOT NULL, cover TEXT, url TEXT, in_library INTEGER NOT NULL, categories TEXT NOT NULL, ' +
+      'added_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, changed_at INTEGER NOT NULL, ' +
+      'PRIMARY KEY (user_id, source, manga_id))',
+    'CREATE INDEX IF NOT EXISTS manga_changed ON manga(user_id, changed_at)',
+    'CREATE TABLE IF NOT EXISTS manga_chapters (user_id INTEGER NOT NULL, source TEXT NOT NULL, manga_id TEXT NOT NULL, ' +
+      'chapter TEXT NOT NULL, read INTEGER NOT NULL, bookmarked INTEGER NOT NULL, page INTEGER NOT NULL, ' +
+      'page_count INTEGER NOT NULL, scroll REAL NOT NULL, read_at INTEGER, updated_at INTEGER NOT NULL, ' +
+      'changed_at INTEGER NOT NULL, PRIMARY KEY (user_id, source, manga_id, chapter))',
+    'CREATE INDEX IF NOT EXISTS manga_chapters_changed ON manga_chapters(user_id, changed_at)',
+  ],
+};
+const lateReady = {};
+function ensureTables(db, name) {
+  lateReady[name] ??= db
+    .batch(LATE_TABLES[name].map((sql) => db.prepare(sql)))
     .catch((e) => {
-      attemptsReady = null;
+      lateReady[name] = null;
       throw e;
     });
-  return attemptsReady;
+  return lateReady[name];
 }
+const ensureAttempts = (db) => ensureTables(db, 'attempts');
 
 // Counts one event in `bucket` and returns the count in the current window.
 // One atomic statement, so parallel requests cannot all read a stale count.
@@ -256,8 +275,9 @@ async function logout(db, request) {
 }
 
 async function deleteAccount(db, userId) {
+  await ensureTables(db, 'manga');
   await db.batch(
-    ['history', 'shows', 'deletions', 'sessions'].map((t) => db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(userId)).concat([
+    ['history', 'shows', 'deletions', 'manga', 'manga_chapters', 'sessions'].map((t) => db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(userId)).concat([
       db.prepare('DELETE FROM users WHERE id = ?').bind(userId),
     ]),
   );
@@ -272,6 +292,14 @@ function str(v, max) {
 
 function int(v) {
   return Number.isSafeInteger(v) && v >= 0 ? v : null;
+}
+
+function bool(v) {
+  return v === true ? 1 : 0;
+}
+
+function fraction(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
 }
 
 function list(v) {
@@ -354,6 +382,10 @@ async function sync(db, userId, b) {
     );
   }
 
+  // Older apps send no `mangaSince` and get no manga lists back.
+  const withManga = b.mangaSince !== undefined;
+  if (withManga) stmts.push(...(await mangaWrites(db, userId, b, now)));
+
   // D1 runs a batch as one transaction.
   for (let i = 0; i < stmts.length; i += 500) await db.batch(stmts.slice(i, i + 500));
 
@@ -384,5 +416,117 @@ async function sync(db, userId, b) {
       malId: r.mal_id,
     })),
     deletions: dels.results.map((r) => ({ slug: r.slug, at: r.at })),
+    ...(withManga ? await mangaReads(db, userId, int(b.mangaSince) ?? 0) : {}),
   });
+}
+
+// ---- manga --------------------------------------------------------------------
+
+async function mangaWrites(db, userId, b, now) {
+  await ensureTables(db, 'manga');
+  const incomingManga = list(b.manga);
+  const incomingChapters = list(b.chapters);
+  if (incomingManga.length || incomingChapters.length) {
+    const [m, c] = await db.batch([
+      db.prepare('SELECT COUNT(*) AS n FROM manga WHERE user_id = ?').bind(userId),
+      db.prepare('SELECT COUNT(*) AS n FROM manga_chapters WHERE user_id = ?').bind(userId),
+    ]);
+    const full = m.results[0].n + incomingManga.length > MAX_MANGA_ROWS || c.results[0].n + incomingChapters.length > MAX_CHAPTER_ROWS;
+    if (full) throw new HttpError(413, 'This account has too much manga history stored');
+  }
+  const stmts = [];
+  for (const s of incomingManga) {
+    const source = str(s && s.source, 50);
+    const id = str(s && s.mangaId, 200);
+    const title = str(s && s.title, 500);
+    const upd = int(s && s.updatedAt);
+    if (!source || !id || !title || upd === null) continue;
+    const cats = Array.isArray(s.categories) ? s.categories.filter((c) => str(c, 100)).slice(0, 100) : [];
+    // Library changes: newest client time wins. A row nobody changed yet
+    // (updated_at 0) still stores the title and cover for other devices.
+    stmts.push(
+      db
+        .prepare(
+          'INSERT INTO manga (user_id, source, manga_id, title, cover, url, in_library, categories, added_at, updated_at, changed_at) ' +
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+            'ON CONFLICT(user_id, source, manga_id) DO UPDATE SET title = excluded.title, cover = excluded.cover, ' +
+            'url = excluded.url, in_library = excluded.in_library, categories = excluded.categories, ' +
+            'added_at = excluded.added_at, updated_at = excluded.updated_at, changed_at = excluded.changed_at ' +
+            'WHERE excluded.updated_at > manga.updated_at',
+        )
+        .bind(userId, source, id, title, str(s.cover, 2000), str(s.url, 2000), bool(s.inLibrary), JSON.stringify(cats), int(s.addedAt) ?? 0, upd, now),
+    );
+  }
+  for (const c of incomingChapters) {
+    const source = str(c && c.source, 50);
+    const id = str(c && c.mangaId, 200);
+    const chapter = str(c && c.chapter, 200);
+    const upd = int(c && c.updatedAt);
+    if (!source || !id || !chapter || upd === null) continue;
+    stmts.push(
+      db
+        .prepare(
+          'INSERT INTO manga_chapters (user_id, source, manga_id, chapter, read, bookmarked, page, page_count, scroll, read_at, updated_at, changed_at) ' +
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+            'ON CONFLICT(user_id, source, manga_id, chapter) DO UPDATE SET read = excluded.read, ' +
+            'bookmarked = excluded.bookmarked, page = excluded.page, page_count = excluded.page_count, ' +
+            'scroll = excluded.scroll, read_at = excluded.read_at, updated_at = excluded.updated_at, ' +
+            'changed_at = excluded.changed_at WHERE excluded.updated_at > manga_chapters.updated_at',
+        )
+        .bind(
+          userId,
+          source,
+          id,
+          chapter,
+          bool(c.read),
+          bool(c.bookmarked),
+          int(c.page) ?? 0,
+          int(c.pageCount) ?? 0,
+          fraction(c.offset),
+          int(c.readAt),
+          upd,
+          now,
+        ),
+    );
+  }
+  return stmts;
+}
+
+async function mangaReads(db, userId, since) {
+  const [manga, chapters] = await db.batch([
+    db
+      .prepare('SELECT source, manga_id, title, cover, url, in_library, categories, added_at, updated_at FROM manga WHERE user_id = ? AND changed_at >= ?')
+      .bind(userId, since),
+    db
+      .prepare(
+        'SELECT source, manga_id, chapter, read, bookmarked, page, page_count, scroll, read_at, updated_at ' +
+          'FROM manga_chapters WHERE user_id = ? AND changed_at >= ?',
+      )
+      .bind(userId, since),
+  ]);
+  return {
+    manga: manga.results.map((r) => ({
+      source: r.source,
+      mangaId: r.manga_id,
+      title: r.title,
+      cover: r.cover,
+      url: r.url,
+      inLibrary: r.in_library === 1,
+      categories: JSON.parse(r.categories),
+      addedAt: r.added_at,
+      updatedAt: r.updated_at,
+    })),
+    chapters: chapters.results.map((r) => ({
+      source: r.source,
+      mangaId: r.manga_id,
+      chapter: r.chapter,
+      read: r.read === 1,
+      bookmarked: r.bookmarked === 1,
+      page: r.page,
+      pageCount: r.page_count,
+      offset: r.scroll,
+      readAt: r.read_at,
+      updatedAt: r.updated_at,
+    })),
+  };
 }

@@ -65,3 +65,39 @@ CREATE TABLE IF NOT EXISTS attempts (
   count INTEGER NOT NULL,
   window_start INTEGER NOT NULL
 );
+
+-- Manga library entries (and any series with reading history). updated_at is
+-- the client's clock of the last library or category change (newest wins).
+CREATE TABLE IF NOT EXISTS manga (
+  user_id INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  manga_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  cover TEXT,
+  url TEXT,
+  in_library INTEGER NOT NULL,
+  categories TEXT NOT NULL,          -- JSON array of names
+  added_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  changed_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, source, manga_id)
+);
+CREATE INDEX IF NOT EXISTS manga_changed ON manga(user_id, changed_at);
+
+-- Reading state per chapter: read mark, bookmark, position and last read time.
+CREATE TABLE IF NOT EXISTS manga_chapters (
+  user_id INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  manga_id TEXT NOT NULL,
+  chapter TEXT NOT NULL,
+  read INTEGER NOT NULL,
+  bookmarked INTEGER NOT NULL,
+  page INTEGER NOT NULL,
+  page_count INTEGER NOT NULL,
+  scroll REAL NOT NULL,              -- how far into `page` (0..1)
+  read_at INTEGER,                   -- null once removed from history
+  updated_at INTEGER NOT NULL,
+  changed_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, source, manga_id, chapter)
+);
+CREATE INDEX IF NOT EXISTS manga_chapters_changed ON manga_chapters(user_id, changed_at);
