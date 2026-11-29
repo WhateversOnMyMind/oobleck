@@ -1,7 +1,8 @@
 # Oobleck sync server
 
 An optional Cloudflare Worker with a D1 database that keeps watch history (resume
-positions, Continue watching, "clear history") the same on every device. Accounts
+positions, Continue watching, "clear history") and manga reading (library, categories,
+read marks, reading place, history) the same on every device. Accounts
 are only a user ID and a password. The free Workers and D1 plans are plenty for
 personal use (100k requests a day, 5 GB).
 
@@ -41,6 +42,12 @@ To update the server later: `npx wrangler@4 deploy` again.
   returns everything that changed on the server since `since`. The newest
   `updatedAt` wins per episode. A "clear history" is kept as a deletion so other
   devices drop the same entries and older uploads cannot bring them back.
+- Manga rides along in the same request as `{mangaSince, manga, chapters}`: one row
+  per series (library state, newest `updatedAt` wins) and one per chapter (read mark,
+  bookmark, page, last read time; newest `updatedAt` wins). Removing a series from
+  History is a newer chapter row with `readAt: null`. The manga tables are created on
+  first use, so an existing database only needs `npx wrangler@4 deploy`. Apps from
+  before manga sync send no `mangaSince` and get the old reply.
 - `POST /v1/logout`, `DELETE /v1/account`.
 
 ## Test locally

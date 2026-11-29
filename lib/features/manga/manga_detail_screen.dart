@@ -540,8 +540,7 @@ Future<void> editSeriesCategories(BuildContext context, WidgetRef ref, List<Stri
   final names = {...all, ...picked}.toList();
   await db.setMangaCategories(names);
   for (final k in keys) {
-    final m = db.manga(k);
-    if (m != null) await db.putManga(m.copyWith(categories: picked.toList()));
+    await db.setCategoriesOf(k, picked.toList());
   }
 }
 

@@ -1,5 +1,6 @@
 import '../storage/app_db.dart';
 import '../storage/records.dart';
+import 'manga_sync.dart';
 import 'sync_api.dart';
 import 'sync_merge.dart';
 
@@ -7,7 +8,9 @@ import 'sync_merge.dart';
 ///
 /// Bookkeeping lives in the misc box: `sync:since` (server clock of the last
 /// pull), `sync:pushedAt` (local clock of the last push) and the queue of
-/// "clear history" actions written by [AppDb.clearHistory].
+/// "clear history" actions written by [AppDb.clearHistory]. Manga keeps its
+/// own `sync:mangaSince` / `sync:mangaPushedAt`, so a device that synced
+/// before manga sync existed still pushes and pulls the whole manga state once.
 class SyncEngine {
   SyncEngine(this.db, this.api, {int Function()? clock}) : _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch);
   final AppDb db;
@@ -17,6 +20,8 @@ class SyncEngine {
   static const sinceKey = 'sync:since';
   static const pushedAtKey = 'sync:pushedAt';
   static const lastSyncKey = 'sync:lastSync';
+  static const mangaSinceKey = 'sync:mangaSince';
+  static const mangaPushedAtKey = 'sync:mangaPushedAt';
 
   /// The server accepts up to 5000 items per list per request.
   static const chunk = 4000;
@@ -38,6 +43,17 @@ class SyncEngine {
       for (final slug in changed.map((h) => h.slug).toSet())
         if (db.show(slug) case final s? when s.title.isNotEmpty) SyncShow.fromRecord(s),
     ];
+    final mangaSince = db.misc<int>(mangaSinceKey) ?? 0;
+    final mangaPushedAt = db.misc<int>(mangaPushedAtKey) ?? 0;
+    final chapters = db.allChapterStates().where((s) => s.updatedAt >= mangaPushedAt).toList();
+    // Series whose library state changed, and every series with changed
+    // chapters (another device needs its title and cover to show them).
+    final withChapters = chapters.map((s) => s.mangaKey).toSet();
+    final manga = <SyncManga>[
+      for (final m in db.allManga())
+        if (m.title.isNotEmpty && ((m.updatedAt > 0 && m.updatedAt >= mangaPushedAt) || withChapters.contains(m.key)))
+          SyncManga.fromRecord(m),
+    ];
 
     SyncPull? pull;
     var i = 0;
@@ -48,9 +64,12 @@ class SyncEngine {
         history: changed.skip(i).take(chunk).toList(),
         shows: shows.skip(i).take(chunk).toList(),
         deletions: i == 0 ? pending : const [],
+        mangaSince: mangaSince,
+        manga: manga.skip(i).take(chunk).toList(),
+        chapters: chapters.skip(i).take(chunk).toList(),
       );
       i += chunk;
-    } while (i < changed.length || i < shows.length);
+    } while (i < changed.length || i < shows.length || i < manga.length || i < chapters.length);
 
     // Shows first: Continue watching redraws on the history write and needs them.
     for (final s in pull.shows) {
@@ -76,19 +95,38 @@ class SyncEngine {
     final merged = mergeRemote(local: local, remote: pull.history, deletions: [...pull.deletions, ...queued]);
     if (merged.remove.isNotEmpty) await db.deleteHistory(merged.remove);
     if (merged.put.isNotEmpty) await db.putHistory(merged.put);
+    if (pull.manga != null) await _applyManga(pull);
 
     // Clears queued while this round was in flight stay queued.
     final now = db.misc<List>(AppDb.syncPendingDeletionsKey) ?? const [];
     await db.setMisc(AppDb.syncPendingDeletionsKey, now.length > pending.length ? now.sublist(pending.length) : null);
     await db.setMisc(sinceKey, pull.now > overlapMs ? pull.now - overlapMs : 0);
     await db.setMisc(pushedAtKey, start);
+    if (pull.manga != null) await db.setMisc(mangaPushedAtKey, start);
     await db.setMisc(lastSyncKey, _clock());
+  }
+
+  /// Series first: the history list only shows chapters of known series.
+  Future<void> _applyManga(SyncPull pull) async {
+    final names = db.mangaCategories();
+    final newNames = <String>{};
+    for (final r in pull.manga!) {
+      final m = mergeManga(db.manga(r.key), r);
+      if (m == null) continue;
+      await db.putManga(m);
+      newNames.addAll(m.categories.where((c) => !names.contains(c)));
+    }
+    if (newNames.isNotEmpty) await db.setMangaCategories([...names, ...newNames]);
+    final local = {for (final s in db.allChapterStates()) s.key: s};
+    final newer = newerChapterStates(local, pull.chapters);
+    if (newer.isNotEmpty) await db.putChapterStates(newer);
+    await db.setMisc(mangaSinceKey, pull.now > overlapMs ? pull.now - overlapMs : 0);
   }
 
   /// Forget sync bookkeeping (on sign in / sign out) so the next round pushes
   /// everything and pulls everything.
   Future<void> reset() async {
-    for (final k in [sinceKey, pushedAtKey, lastSyncKey, AppDb.syncPendingDeletionsKey]) {
+    for (final k in [sinceKey, pushedAtKey, lastSyncKey, mangaSinceKey, mangaPushedAtKey, AppDb.syncPendingDeletionsKey]) {
       await db.setMisc(k, null);
     }
   }

@@ -20,10 +20,14 @@ extension MangaStore on AppDb {
   Future<void> setInLibrary(String key, bool inLibrary, {int? now}) async {
     final m = manga(key);
     if (m == null || m.inLibrary == inLibrary) return;
-    await putManga(m.copyWith(
-      inLibrary: inLibrary,
-      addedAt: inLibrary ? (now ?? DateTime.now().millisecondsSinceEpoch) : m.addedAt,
-    ));
+    final at = now ?? DateTime.now().millisecondsSinceEpoch;
+    await putManga(m.copyWith(inLibrary: inLibrary, addedAt: inLibrary ? at : m.addedAt, updatedAt: at));
+  }
+
+  Future<void> setCategoriesOf(String key, List<String> categories, {int? now}) async {
+    final m = manga(key);
+    if (m == null) return;
+    await putManga(m.copyWith(categories: categories, updatedAt: now ?? DateTime.now().millisecondsSinceEpoch));
   }
 
   Stream<List<MangaRecord>> watchManga() => _watch(_manga, allManga);
@@ -155,14 +159,21 @@ extension MangaStore on AppDb {
   }
 
   /// Removes a series from History; read marks and positions stay.
-  Future<void> removeMangaHistory(String key) => _forgetReadAt(chapterStates(key).values);
+  Future<void> removeMangaHistory(String key, {int? now}) => _forgetReadAt(chapterStates(key).values, now);
 
-  Future<void> clearMangaHistory() => _forgetReadAt(allChapterStates());
+  Future<void> clearMangaHistory({int? now}) => _forgetReadAt(allChapterStates(), now);
 
-  Future<void> _forgetReadAt(Iterable<ChapterState> states) => _mangaState.putAll({
-        for (final s in states)
-          if (s.readAt != null) s.key: s.copyWith(readAt: null).toMap(),
-      });
+  /// A newer [ChapterState.updatedAt] makes the removal reach other devices.
+  Future<void> _forgetReadAt(Iterable<ChapterState> states, int? now) {
+    final at = now ?? DateTime.now().millisecondsSinceEpoch;
+    return _mangaState.putAll({
+      for (final s in states)
+        if (s.readAt != null) s.key: s.copyWith(readAt: null, updatedAt: at).toMap(),
+    });
+  }
+
+  /// Writes reading state pulled from another device.
+  Future<void> putChapterStates(Iterable<ChapterState> states) => _mangaState.putAll({for (final s in states) s.key: s.toMap()});
 
   // ---- updates feed -------------------------------------------------------------
   /// New chapters found by library refreshes, newest first.

@@ -34,7 +34,7 @@ void main() {
 
   testWidgets('signed out: Sign in opens the form; mistakes are explained before anything is sent', (tester) async {
     await pump(tester);
-    expect(find.text('Sync watch history'), findsOneWidget);
+    expect(find.text('Sync history and library'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
     await tester.pumpAndSettle();
 
@@ -121,7 +121,7 @@ void main() {
     }
     await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
     await tester.pumpAndSettle();
-    expect(find.text('Sync watch history'), findsOneWidget);
+    expect(find.text('Sync history and library'), findsOneWidget);
     expect(find.widgetWithText(TextField, 'User ID'), findsOneWidget);
     addTearDown(tester.view.reset);
     await cleanUp(tester);
