@@ -1,6 +1,12 @@
 Oobleck is a personal anime player and manga reader for Windows, Android and iOS.
 
-## New in 1.1.0
+## New in 1.1.1
+- Sync now covers manga too: your library and categories, read chapters, bookmarks, where you stopped in each
+  chapter, and removals from History. Sign in on each device (top right of Home) to share them
+- 이제 만화도 동기화돼요: 서재와 카테고리, 읽은 화, 북마크, 각 화에서 읽던 곳, 기록에서 지운 것까지. 각 기기에서
+  홈 오른쪽 위 **로그인**으로 로그인하세요
+
+## 1.1.0
 - New **Manga** tab (11toon): browse, a library that checks for new chapters, reading history, and chapter
   downloads for offline reading
 - Reader with page-by-page and long-strip modes, an end-of-chapter card that leads on to the next chapter, optional
@@ -28,7 +34,8 @@ Oobleck is a personal anime player and manga reader for Windows, Android and iOS
 - Downloads for offline viewing (the **Downloaded** tab)
 - Korean subtitles found and turned on automatically, with a sync offset (ms) saved per season
 - Anime4K real-time upscaling
-- Optional watch-history sync between devices: tap **Sign in** at the top right of Home (user ID and password only)
+- Optional sync of watch history and the manga library between devices: tap **Sign in** at the top right of Home
+  (user ID and password only)
 - English and Korean UI, chosen on first launch (Settings > Language to change it)
 - Picture modes Fit / Zoom to fill / Stretch for older 4:3 shows
 - Manga reading from 11toon with a library, history and offline downloads
