@@ -52,7 +52,7 @@ void main() {
       db: db,
       source: _NoNetworkSource(),
       dio: buildDio(),
-      settings: () => const AppSettings(),
+      settings: () => const AppSettings(autoKoreanSubs: false),
       supportDir: tmp.path,
       loadEpisodes: (_) async => const [],
       headless: true,
@@ -72,6 +72,8 @@ void main() {
     // Resumed near 10 s, not 0.
     await _until(session.player.stream.position, (d) => d >= const Duration(seconds: 10));
     expect(session.player.state.position, lessThan(const Duration(seconds: 20)));
+    // Announced once the seek has been confirmed, a moment after it lands.
+    await Future<void>.delayed(const Duration(seconds: 1));
     expect(session.toast, startsWith('Resumed at 0:10'));
 
     // Subtitle sync offset persists per show.

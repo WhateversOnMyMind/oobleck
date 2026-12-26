@@ -1,5 +1,13 @@
 # Status
 
+**2026-12-26, v1.1.2:** reported: anime stopped right after switching from Wi-Fi to mobile data (manga was fine).
+Cause found in the player: it reloaded a failed stream three times with no delay, all while the network was still
+changing, then gave up. It now spaces up to six reloads over about a minute, keeps the position across failed
+reloads, reloads a stream stuck buffering for 20 s, and times out a dead connection after 15 s. Checked with
+`OOBLECK_PLAYBACK=1 flutter test test/network_drop_test.dart` (30 s outage against a local server). **Not checked
+on a phone or against the live site.** If it still fails on mobile data from a fresh start, the carrier is probably
+blocking the video host: note the on-screen message and check Settings, Diagnostics.
+
 **2026-11-29, v1.1.1:** manga sync (library, categories, read marks, reading place, History removals). The sync
 worker is redeployed with it; its manga tables are created on first use. Checked by server tests, engine tests and
 an end-to-end two-device test against the worker; on the emulator the build runs and the sign-in sheet shows the

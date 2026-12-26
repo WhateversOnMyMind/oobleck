@@ -63,6 +63,11 @@ class PlayerSession extends ChangeNotifier {
       if (!p) saveProgress();
     }));
     _subs.add(player.stream.error.listen(_onPlayerError));
+    _subs.add(player.stream.buffering.listen(_onBuffering));
+    // A dead connection (Wi-Fi to mobile data) must not hold the player for a
+    // minute. ffmpeg's reconnect flags were tried: they also reconnect after a
+    // normal end of file, which slows every load.
+    unawaited(_setProp('network-timeout', '15'));
     _subs.add(player.stream.position.listen(_onPosition));
     _ticker = Timer.periodic(const Duration(seconds: 5), (_) {
       if (player.state.playing) saveProgress();
@@ -157,6 +162,10 @@ class PlayerSession extends ChangeNotifier {
     intro = null;
     outro = null;
     _serverTimer?.cancel();
+    _stallTimer?.cancel();
+    _reloadTimer?.cancel();
+    _reloads = 0;
+    _recoverAt = null;
     unawaited(_resolveSub?.cancel());
     notifyListeners();
     try {
@@ -294,18 +303,23 @@ class PlayerSession extends ChangeNotifier {
   Duration? _failedResume;
   static const _keepSavedFor = Duration(seconds: 60);
 
+  int _resumeRun = 0;
+
   /// Seeks to [at] once mpv can seek, and confirms it (see [seekWhenReady]).
   Future<void> _resumeAt(Duration at, int id, {bool announce = false}) async {
     _pendingSeek = at;
+    final run = ++_resumeRun;
     final ok = await seekWhenReady(
       target: at,
       duration: () => player.state.duration,
       durationChanges: player.stream.duration,
       position: () => player.state.position,
       seek: player.seek,
-      cancelled: () => id != _loadId || _disposed || _pendingSeek != at,
+      cancelled: () => id != _loadId || _disposed || run != _resumeRun,
     );
-    if (_pendingSeek == at) _pendingSeek = null;
+    // A later reload took over: its own seek decides how this ends.
+    if (run != _resumeRun) return;
+    _pendingSeek = null;
     if (id != _loadId || _disposed) return;
     if (!ok) {
       Log.d('player', 'resume: seek to $at did not stick (now at ${player.state.position})');
@@ -550,6 +564,35 @@ class PlayerSession extends ChangeNotifier {
   int _reloads = 0;
   DateTime _lastReload = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// Waits before each reload: a network switch takes a few seconds to settle,
+  /// and reloading at once just fails again (and used up all three tries).
+  static const _reloadDelays = [
+    Duration(milliseconds: 800),
+    Duration(seconds: 3),
+    Duration(seconds: 6),
+    Duration(seconds: 10),
+    Duration(seconds: 15),
+    Duration(seconds: 20),
+  ];
+  Timer? _stallTimer;
+  Timer? _reloadTimer;
+
+  /// Where playback was when the trouble started. A failed reload leaves mpv at
+  /// 0:00, so the next one must not take its target from the player.
+  Duration? _recoverAt;
+
+  /// Buffering that never ends: after a network switch mpv can sit on a dead
+  /// socket without raising an error. Treat 20 s of it as an error.
+  void _onBuffering(bool buffering) {
+    _stallTimer?.cancel();
+    if (!buffering || offline || _disposed || phase != SessionPhase.ready) return;
+    _stallTimer = Timer(const Duration(seconds: 20), () {
+      if (_disposed || offline || !player.state.buffering) return;
+      Log.d('player', 'stalled while buffering, reloading');
+      _onPlayerError('stalled');
+    });
+  }
+
   void _onPlayerError(String message) {
     if (_disposed || phase != SessionPhase.ready && phase != SessionPhase.loading) return;
     Log.d('player', 'mpv error: $message');
@@ -560,22 +603,28 @@ class PlayerSession extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    // Signed URLs expire after ~90 s: re-sign and reload at the same position.
-    if (DateTime.now().difference(_lastReload) > const Duration(minutes: 2)) _reloads = 0;
-    if (_reloads < 3) {
-      _reloads++;
-      _lastReload = DateTime.now();
-      // Before a resume has landed the position is still 0:00: keep the target.
-      final pos = _pendingSeek ?? player.state.position;
-      final id = _loadId;
-      unawaited(player.open(Media(s.signed(quality?.url ?? s.url), httpHeaders: s.headers), play: true).then((_) {
-        if (pos > const Duration(seconds: 1)) unawaited(_resumeAt(pos, id));
-      }));
+    if (_reloadTimer?.isActive ?? false) return;
+    // Counted over a longer window than before: a bad network can take a minute to come back.
+    if (DateTime.now().difference(_lastReload) > const Duration(minutes: 3)) _reloads = 0;
+    if (_reloads >= _reloadDelays.length) {
+      phase = SessionPhase.error;
+      errorMessage = strings.errPlaybackStopped;
+      notifyListeners();
       return;
     }
-    phase = SessionPhase.error;
-    errorMessage = strings.errPlaybackStopped;
-    notifyListeners();
+    final delay = _reloadDelays[_reloads++];
+    final id = _loadId;
+    // Before a resume has landed the position is still 0:00: keep the target.
+    final pos = _recoverAt ?? _pendingSeek ?? player.state.position;
+    if (pos > const Duration(seconds: 1)) _recoverAt = pos;
+    _reloadTimer = Timer(delay, () {
+      if (_disposed || id != _loadId) return;
+      _lastReload = DateTime.now();
+      // Re-signed here, not when the error came in: the token lasts ~90 s.
+      unawaited(player.open(Media(s.signed(quality?.url ?? s.url), httpHeaders: s.headers), play: true).then((_) {
+        if (id == _loadId && pos > const Duration(seconds: 1)) unawaited(_resumeAt(pos, id));
+      }));
+    });
   }
 
   Future<void> retry() => _load(request, resume: true);
@@ -584,6 +633,7 @@ class PlayerSession extends ChangeNotifier {
   void saveProgress() {
     // While a resume is on its way the position is still ~0:00.
     if (_pendingSeek != null) return;
+    if (_recoverAt != null && player.state.position < _recoverAt!) return;
     final dur = player.state.duration.inMilliseconds;
     final pos = player.state.position.inMilliseconds;
     if (dur <= 0 || phase != SessionPhase.ready) return;
@@ -630,6 +680,8 @@ class PlayerSession extends ChangeNotifier {
   Duration _pos = Duration.zero;
   void _onPosition(Duration p) {
     _pos = p;
+    final target = _recoverAt;
+    if (target != null && p > target + const Duration(seconds: 5)) _recoverAt = null;
   }
 
   SkipRange? get activeSkip {
@@ -766,6 +818,8 @@ class PlayerSession extends ChangeNotifier {
     _disposed = true;
     _ticker?.cancel();
     _serverTimer?.cancel();
+    _stallTimer?.cancel();
+    _reloadTimer?.cancel();
     unawaited(_resolveSub?.cancel());
     for (final s in _subs) {
       unawaited(s.cancel());

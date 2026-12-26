@@ -1,6 +1,11 @@
 Oobleck is a personal anime player and manga reader for Windows, Android and iOS.
 
-## New in 1.1.1
+## New in 1.1.2
+- Video now carries on by itself after the connection drops or changes (Wi-Fi to mobile data): it waits for the
+  network to come back and picks up where you were
+- 연결이 끊기거나 바뀌어도(Wi-Fi → 모바일 데이터) 네트워크가 돌아오면 보던 곳부터 알아서 이어서 재생해요
+
+## 1.1.1
 - Sync now covers manga too: your library and categories, read chapters, bookmarks, where you stopped in each
   chapter, and removals from History. Sign in on each device (top right of Home) to share them
 - 이제 만화도 동기화돼요: 서재와 카테고리, 읽은 화, 북마크, 각 화에서 읽던 곳, 기록에서 지운 것까지. 각 기기에서
