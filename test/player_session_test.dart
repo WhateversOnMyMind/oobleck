@@ -21,6 +21,9 @@ class _NoNetworkSource implements Source {
 
 Future<T> _until<T>(Stream<T> s, bool Function(T) f) => s.firstWhere(f).timeout(const Duration(seconds: 30));
 
+String _stamp(int ms) => '00:${(ms ~/ 60000).toString().padLeft(2, '0')}:'
+    '${(ms ~/ 1000 % 60).toString().padLeft(2, '0')},${(ms % 1000).toString().padLeft(3, '0')}';
+
 void main() {
   final enabled = Platform.environment['OOBLECK_PLAYBACK'] == '1';
 
@@ -79,6 +82,23 @@ void main() {
     // Subtitle sync offset persists per show.
     await session.setSubtitleOffset(0.3);
     expect(db.misc<num>('subOffset:demo'), 0.3);
+
+    // A Korean file that is 9 s late is lined up with the English one by itself.
+    String srt(int shiftMs, String word) => [
+          for (var i = 0, t = 2000; i < 80; i++, t += 2500 + (i * 977) % 4000)
+            '${i + 1}\n${_stamp(t + shiftMs)} --> ${_stamp(t + shiftMs + 1500)}\n$word $i\n'
+        ].join('\n');
+    sub.writeAsStringSync(srt(0, 'hello'));
+    final korean = File('${tmp.path}/ep.ko.srt')..writeAsStringSync(srt(9000, '안녕'));
+    await session.addExternalSubtitle(korean.path, 'Korean');
+    for (var i = 0; i < 100 && session.toast != 'Subtitles synced to the English track'; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(session.toast, 'Subtitles synced to the English track');
+    expect(session.subtitle?.url, korean.path);
+    expect(session.subtitleOffsetMs, 0, reason: 'the season offset does not apply to a re-timed track');
+    final synced = File('${tmp.path}/subs/synced/demo_1_ep.ko.srt').readAsStringSync();
+    expect(synced, contains('00:00:02,000 --> 00:00:03,500'));
 
     // Progress is saved on demand (and on dispose).
     await session.player.seek(const Duration(seconds: 15));

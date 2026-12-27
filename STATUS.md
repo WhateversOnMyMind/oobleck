@@ -1,5 +1,11 @@
 # Status
 
+**2026-12-27, v1.2.0:** automatic subtitle sync (`lib/core/subtitles/auto_sync.dart`). A Korean or imported
+subtitle is re-timed against the English track using timestamps only; no match (or fewer than 40 lines, as with a
+signs-only track) leaves it as it was. Undo is remembered per episode, and the manual offset on a synced track is a
+per-episode nudge. Checked with generated subtitles (`test/auto_sync_test.dart`) and through the real player
+(`test/player_session_test.dart` with `OOBLECK_PLAYBACK=1`). **Not checked on real fansubs or a phone.**
+
 **2026-12-26, v1.1.2:** reported: anime stopped right after switching from Wi-Fi to mobile data (manga was fine).
 Cause found in the player: it reloaded a failed stream three times with no delay, all while the network was still
 changing, then gave up. It now spaces up to six reloads over about a minute, keeps the position across failed

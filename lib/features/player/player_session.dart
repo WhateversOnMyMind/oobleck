@@ -5,17 +5,21 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path/path.dart' as p;
 
 import '../../app/settings.dart';
 import '../../app/strings.dart';
+import '../../app/strings_ui.dart';
 import '../../core/downloads/hls.dart';
 import '../../core/log.dart';
 import '../../core/models.dart';
 import '../../core/player/anime4k.dart';
 import '../../core/sources/source.dart';
 import '../../core/storage/app_db.dart';
+import '../../core/subtitles/auto_sync.dart';
 import '../../core/subtitles/korean_lookup.dart';
 import '../../core/subtitles/subtitle_import.dart';
+import '../../core/subtitles/text_decode.dart';
 import '../../core/storage/records.dart';
 import '../../ui/layout.dart';
 import 'play_request.dart';
@@ -158,6 +162,8 @@ class PlayerSession extends ChangeNotifier {
     subtitleTracks = [];
     subtitle = null;
     _userPickedSubtitle = false;
+    _synced.clear();
+    _syncTried.clear();
     koreanSearching = false;
     intro = null;
     outro = null;
@@ -396,9 +402,71 @@ class PlayerSession extends ChangeNotifier {
     if (t == null) {
       await player.setSubtitleTrack(SubtitleTrack.no());
     } else {
-      await player.setSubtitleTrack(SubtitleTrack.uri(t.url, title: t.label, language: t.language));
+      final synced = _synced[t.url];
+      await player.setSubtitleTrack(SubtitleTrack.uri(synced ?? t.url, title: t.label, language: t.language));
     }
+    _loadOffset();
     await _applyOffset();
+    if (t != null && _synced[t.url] == null && isFansubTrack(t)) unawaited(_autoSync(t, _loadId));
+  }
+
+  // ---- automatic sync -------------------------------------------------------------
+  /// Original subtitle path -> the copy re-timed against the English track.
+  final Map<String, String> _synced = {};
+  final Set<String> _syncTried = {};
+
+  String get _trimKey => 'subTrim:${request.slug}|${request.episode}';
+  String get _noSyncKey => 'noAutoSync:${request.slug}|${request.episode}';
+
+  /// A re-timed track needs no season-wide offset, only this episode's nudge.
+  bool get _isSynced => _synced.containsKey(subtitle?.url);
+
+  void _loadOffset() {
+    subtitleOffset = (db.misc<num>(_isSynced ? _trimKey : 'subOffset:${request.slug}') ?? 0).toDouble();
+  }
+
+  /// Lines a Korean or imported subtitle up with the stream's English one (or
+  /// the one saved with a download). Does nothing when they do not clearly match.
+  Future<void> _autoSync(SubtitleTrackInfo t, int id) async {
+    if (db.misc<bool>(_noSyncKey) == true || !_syncTried.add(t.url)) return;
+    try {
+      final references = subtitleTracks.where((x) => x.language == 'en' && !isFansubTrack(x)).toList();
+      if (references.isEmpty) return;
+      final target = decodeSubtitleBytes(await File(t.url).readAsBytes());
+      for (final ref in references) {
+        final String text;
+        if (ref.url.startsWith('http')) {
+          final r = await dio.get<List<int>>(ref.url,
+              options: Options(headers: current?.headers, responseType: ResponseType.bytes));
+          text = decodeSubtitleBytes(r.data ?? const []);
+        } else {
+          text = decodeSubtitleBytes(await File(ref.url).readAsBytes());
+        }
+        if (id != _loadId || _disposed) return;
+        final result = autoSync(text, target);
+        if (result == null) continue;
+        Log.d('autosync', 'shifts ${result.shiftsMs} ms, confidence ${result.confidence.toStringAsFixed(2)}');
+        if (!result.changed) return;
+        final file = File(p.join(supportDir, 'subs', 'synced', '${request.slug}_${request.episode}_${p.basename(t.url)}'));
+        await file.create(recursive: true);
+        await file.writeAsString(result.text);
+        if (id != _loadId || _disposed) return;
+        _synced[t.url] = file.path;
+        if (subtitle?.url != t.url) return;
+        await selectSubtitle(subtitle, user: false);
+        showToast(strings.autoSynced, action: strings.undo, onAction: () => unawaited(_undoSync(t)));
+        return;
+      }
+      Log.d('autosync', 'no confident match for ${t.label}');
+    } catch (e) {
+      Log.d('autosync', 'failed: $e');
+    }
+  }
+
+  Future<void> _undoSync(SubtitleTrackInfo t) async {
+    _synced.remove(t.url);
+    await db.setMisc(_noSyncKey, true);
+    if (subtitle?.url == t.url) await selectSubtitle(subtitle, user: false);
   }
 
   // ---- sync offset ----------------------------------------------------------------
@@ -423,7 +491,7 @@ class PlayerSession extends ChangeNotifier {
     subtitleOffset = ms.clamp(-600000, 600000) / 1000;
     notifyListeners();
     await _applyOffset();
-    await db.setMisc('subOffset:${request.slug}', subtitleOffset);
+    await db.setMisc(_isSynced ? _trimKey : 'subOffset:${request.slug}', subtitleOffset);
   }
 
   Future<VideoFit> cycleVideoFit() async {
@@ -622,7 +690,10 @@ class PlayerSession extends ChangeNotifier {
       _lastReload = DateTime.now();
       // Re-signed here, not when the error came in: the token lasts ~90 s.
       unawaited(player.open(Media(s.signed(quality?.url ?? s.url), httpHeaders: s.headers), play: true).then((_) {
-        if (id == _loadId && pos > const Duration(seconds: 1)) unawaited(_resumeAt(pos, id));
+        if (id != _loadId) return;
+        // Reopening drops the external subtitle track.
+        if (subtitle != null) unawaited(selectSubtitle(subtitle, user: false));
+        if (pos > const Duration(seconds: 1)) unawaited(_resumeAt(pos, id));
       }));
     });
   }

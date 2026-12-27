@@ -230,6 +230,7 @@ class Strings {
   String get errNoServer => _('No working server found. Try again in a moment.', '작동하는 서버를 찾지 못했어요. 잠시 후 다시 시도해 주세요.');
   String resumedAt(String t) => _('Resumed at $t', '$t부터 이어서 재생');
   String get startOver => _('Start over', '처음부터');
+  String get autoSynced => _('Subtitles synced to the English track', '자막을 영어 자막에 맞췄어요');
   String noKoreanFor(String ep) => _('No Korean subtitles found for episode $ep', '$ep화 한국어 자막을 찾지 못했어요');
   String koreanSubsBy(String fansubber) => _('Korean subtitles · $fansubber', '한국어 자막 · $fansubber');
   String get auto => _('Auto', '자동');
