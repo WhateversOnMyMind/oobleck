@@ -6,6 +6,15 @@ Oobleck is a personal anime player and manga reader for Windows, Android and iOS
 - 한국어 자막과 직접 불러온 자막이 영어 자막에 맞춰 자동으로 싱크돼요 (오프닝 앞뒤로 차이가 달라도 돼요).
   잘못 맞췄으면 안내 메시지의 **실행 취소**를 누르세요
 
+- Fixed: a dropped connection could mark an episode watched and jump to the next one
+- Fixed: an episode synced from another device could say "episode not found"
+- Fixed: a download cancelled while its subtitles were loading came back as finished
+- Fixed: changing quality stopped Korean subtitles from turning on by themselves
+- 수정: 연결이 끊기면 다 본 것으로 표시되고 다음 화로 넘어갈 수 있었어요
+- 수정: 다른 기기에서 본 화가 "에피소드를 찾을 수 없음"으로 나올 수 있었어요
+- 수정: 자막을 받는 중에 취소한 다운로드가 완료 상태로 되살아났어요
+- 수정: 화질을 바꾸면 한국어 자막이 자동으로 켜지지 않았어요
+
 ## 1.1.2
 - Video now carries on by itself after the connection drops or changes (Wi-Fi to mobile data): it waits for the
   network to come back and picks up where you were

@@ -1,5 +1,11 @@
 # Status
 
+**2026-12-27, error sweep (in v1.2.0):** fixed a premature end of stream counting as "watched" and auto-advancing;
+errors that do not stop playback (such as a subtitle file failing) reopening the stream; a download cancelled during
+its subtitle fetch coming back as done; synced episodes missing from the saved list; an empty site answer wiping the
+saved list; quality changes blocking automatic Korean subtitles; late player callbacks after leaving the player; a
+plain message replacing the "Start over" / "Undo" button; held N, F or Esc repeating.
+
 **2026-12-27, v1.2.0:** automatic subtitle sync (`lib/core/subtitles/auto_sync.dart`). A Korean or imported
 subtitle is re-timed against the English track using timestamps only; no match (or fewer than 40 lines, as with a
 signs-only track) leaves it as it was. Undo is remembered per episode, and the manual offset on a synced track is a

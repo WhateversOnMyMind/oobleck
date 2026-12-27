@@ -217,7 +217,7 @@ class PlayerSession extends ChangeNotifier {
     ];
     subtitleTracks.addAll(_importedTracks());
     await player.open(Media(d.filePath!), play: true);
-    if (id != _loadId) return;
+    if (id != _loadId || _disposed) return;
     phase = SessionPhase.ready;
     _afterOpen(startAt, id);
     unawaited(_loadSkipTimes());
@@ -292,7 +292,7 @@ class PlayerSession extends ChangeNotifier {
     outro = s.outro;
     final url = urlOverride ?? s.signed(s.url);
     await player.open(Media(url, httpHeaders: s.headers), play: true);
-    if (id != _loadId) return;
+    if (id != _loadId || _disposed) return;
     phase = SessionPhase.ready;
     _afterOpen(startAt, id, announce: announce);
     unawaited(_loadQualities(s));
@@ -333,6 +333,7 @@ class PlayerSession extends ChangeNotifier {
       return;
     }
     _failedResume = null;
+    _recoverAt = null;
     if (announce) {
       showToast(strings.resumedAt(_fmt(at)), action: strings.startOver, onAction: () {
         unawaited(player.seek(Duration.zero));
@@ -598,7 +599,7 @@ class PlayerSession extends ChangeNotifier {
     await player.open(Media(url, httpHeaders: s.headers), play: true);
     if (id != _loadId || _disposed) return;
     if (pos > const Duration(seconds: 1)) unawaited(_resumeAt(pos, id));
-    await selectSubtitle(subtitle);
+    await selectSubtitle(subtitle, user: false);
   }
 
   // ---- servers --------------------------------------------------------------------
@@ -681,12 +682,21 @@ class PlayerSession extends ChangeNotifier {
       return;
     }
     final delay = _reloadDelays[_reloads++];
+    final errorAt = player.state.position;
     final id = _loadId;
     // Before a resume has landed the position is still 0:00: keep the target.
     final pos = _recoverAt ?? _pendingSeek ?? player.state.position;
     if (pos > const Duration(seconds: 1)) _recoverAt = pos;
     _reloadTimer = Timer(delay, () {
       if (_disposed || id != _loadId) return;
+      // Still playing: the error was about something else (a subtitle file, one
+      // lost segment). If the stream is in fact dead it will stall or fail again.
+      final state = player.state;
+      if (state.playing && !state.buffering && !state.completed && state.position > errorAt + const Duration(milliseconds: 500)) {
+        _reloads--;
+        _recoverAt = null;
+        return;
+      }
       _lastReload = DateTime.now();
       // Re-signed here, not when the error came in: the token lasts ~90 s.
       unawaited(player.open(Media(s.signed(quality?.url ?? s.url), httpHeaders: s.headers), play: true).then((_) {
@@ -717,6 +727,12 @@ class PlayerSession extends ChangeNotifier {
 
   void _onCompleted() {
     final dur = player.state.duration.inMilliseconds;
+    // A dropped stream can look like the end of the file. Marking it watched
+    // and moving on would lose the viewer's place.
+    if (dur <= 0 || !offline && player.state.position.inMilliseconds < dur * 0.85) {
+      _onPlayerError('ended early');
+      return;
+    }
     if (dur > 0) unawaited(db.saveProgress(request.slug, request.episode, dur, dur));
     if (settings().autoNext && nextEpisode != null) {
       unawaited(playNext());
@@ -867,10 +883,24 @@ class PlayerSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  DateTime _actionToastAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   void showToast(String message, {String? action, VoidCallback? onAction}) {
     toast = message;
-    toastAction = action;
-    toastCallback = onAction;
+    if (action != null) {
+      _actionToastAt = DateTime.now();
+      toastAction = action;
+      toastCallback = onAction;
+    } else if (DateTime.now().difference(_actionToastAt) > const Duration(seconds: 4)) {
+      // A plain message right after "Start over" or "Undo" keeps that button.
+      toastAction = null;
+      toastCallback = null;
+    }
     toastSerial++;
     notifyListeners();
   }

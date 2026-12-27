@@ -27,6 +27,7 @@ class _Hls {
   final Map<String, Uint8List> segs = {};
   final key = Uint8List.fromList(List.generate(16, (i) => i + 1));
   int forbidden = 0;
+  bool subRequested = false;
   int get port => server.port;
 
   Future<void> start() async {
@@ -59,6 +60,10 @@ class _Hls {
           final e = enc.Encrypter(enc.AES(enc.Key(key), mode: enc.AESMode.cbc, padding: 'PKCS7'));
           res.add(e.encryptBytes(segs['v720/s$i.ts']!, iv: enc.IV(iv)).bytes);
         }
+      } else if (path == 'slow.vtt') {
+        subRequested = true;
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        res.write('WEBVTT\n');
       } else {
         res.statusCode = 404;
       }
@@ -68,14 +73,15 @@ class _Hls {
 }
 
 class _FakeSource implements Source {
-  _FakeSource(this.url);
+  _FakeSource(this.url, {this.subs = const []});
+  final List<SubtitleTrackInfo> subs;
   final String url;
   @override
   Stream<StreamSource> resolveStreams(EpisodeInfo episode, AudioType type) => Stream.value(StreamSource(
         url: url,
         serverName: 'T',
         type: type,
-        subtitles: const [],
+        subtitles: subs,
       ));
   @override
   dynamic noSuchMethod(Invocation i) => throw UnimplementedError();
@@ -126,6 +132,37 @@ void main() {
     await mgr2.deleteEpisode(key);
     expect(db.download(key), isNull);
     expect(File(rec.filePath!).existsSync(), isFalse);
+    await db.close();
+    await hls.server.close(force: true);
+    tmp.deleteSync(recursive: true);
+  });
+
+  test('cancelling while the subtitles download does not bring the episode back', () async {
+    final hls = _Hls();
+    await hls.start();
+    hls.forbidden = 99;
+    final tmp = Directory.systemTemp.createTempSync('oobleck_cancel');
+    final db = await AppDb.open('${tmp.path}/db');
+    final mgr = DownloadManager(
+      db: db,
+      source: _FakeSource('http://127.0.0.1:${hls.port}/master.m3u8',
+          subs: [SubtitleTrackInfo(url: 'http://127.0.0.1:${hls.port}/slow.vtt', label: 'English')]),
+      dio: buildDio(),
+      settings: () => const AppSettings(autoKoreanSubs: false),
+      cachePoster: (_, _) async => null,
+      baseDirOverride: '${tmp.path}/dl',
+    );
+    const show = ShowDetail(slug: 'demo', siteId: '1', title: 'Demo', url: 'u', synopsis: '');
+    await mgr.enqueue(show, const [EpisodeInfo(number: '1', serverKey: 'k', title: '')], AudioType.sub, '720');
+    final key = DownloadRecord.keyOf('demo', '1', AudioType.sub);
+    for (var i = 0; i < 100 && !hls.subRequested; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    await mgr.cancel(key);
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(db.download(key), isNull);
+    expect(tmp.listSync(recursive: true).whereType<File>().where((f) => f.path.contains('/dl/')), isEmpty);
+    mgr.dispose();
     await db.close();
     await hls.server.close(force: true);
     tmp.deleteSync(recursive: true);

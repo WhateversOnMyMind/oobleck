@@ -61,7 +61,8 @@ final showProvider = FutureProvider.family<ShowBundle, String>((ref, slug) async
   final eps = await src.episodes(detail);
   final existing = db.show(slug);
   await db.putShow(ShowRecord.fromDetail(detail, posterPath: existing?.posterPath));
-  await db.putEpisodes(slug, eps.map(EpisodeRecord.fromInfo).toList());
+  // An empty answer must not wipe the list used offline.
+  if (eps.isNotEmpty) await db.putEpisodes(slug, eps.map(EpisodeRecord.fromInfo).toList());
   unawaited(cachePoster(ref, slug, detail.poster));
   return ShowBundle(detail, eps);
 });

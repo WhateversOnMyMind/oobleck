@@ -299,7 +299,15 @@ class DownloadManager {
         final ko = fetchSubtitles ? await _downloadKoreanSub(d, base) : null;
         if (ko != null) subs.add(ko);
         final remuxed = await _maybeRemux(result.path);
-        final cur = db.download(d.key) ?? d;
+        final cur = db.download(d.key);
+        if (cur == null) {
+          // Cancelled or deleted while the subtitles were downloading.
+          d
+            ..filePath = remuxed
+            ..subs = subs;
+          await _deleteFiles(d);
+          return;
+        }
         cur
           ..status = DownloadStatus.done
           ..progress = 1

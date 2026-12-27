@@ -47,9 +47,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> with WidgetsBinding
       supportDir: ref.read(supportDirProvider),
       loadEpisodes: (slug) async {
         final cached = db.episodes(slug);
-        if (cached.isNotEmpty) return cached;
-        final b = await ref.read(showProvider(slug).future);
-        return b.episodes.map(EpisodeRecord.fromInfo).toList();
+        // Synced history can name an episode newer than the saved list.
+        if (cached.any((e) => e.number == session.request.episode)) return cached;
+        if (cached.isNotEmpty) ref.invalidate(showProvider(slug));
+        try {
+          final b = await ref.read(showProvider(slug).future);
+          return b.episodes.map(EpisodeRecord.fromInfo).toList();
+        } catch (_) {
+          if (cached.isEmpty) rethrow;
+          return cached;
+        }
       },
     );
     if (_mobile) {

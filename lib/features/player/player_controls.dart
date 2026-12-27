@@ -170,6 +170,11 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
     if (e is KeyUpEvent) return KeyEventResult.ignored;
     final k = e.logicalKey;
+    // Holding these down must not skip several episodes or flicker the screen.
+    if (e is KeyRepeatEvent &&
+        (k == LogicalKeyboardKey.keyN || k == LogicalKeyboardKey.keyF || k == LogicalKeyboardKey.escape)) {
+      return KeyEventResult.handled;
+    }
     _poke();
     if (k == LogicalKeyboardKey.space || k == LogicalKeyboardKey.keyK) {
       _togglePlay();
